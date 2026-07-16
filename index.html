@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>RealTime Chat</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; background: #f0f2f5; }
+
+  /* ---------- Login screen ---------- */
+  #login-screen {
+    height: 100vh; display: flex; align-items: center; justify-content: center;
+  }
+  #login-box {
+    background: #fff; padding: 32px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+    width: 320px; text-align: center;
+  }
+  #login-box h2 { margin-top: 0; }
+  #login-box input {
+    width: 100%; padding: 10px; margin: 10px 0; border: 1px solid #ccc; border-radius: 6px; font-size: 14px;
+  }
+  #login-box button {
+    width: 100%; padding: 10px; background: #2563eb; color: #fff; border: none; border-radius: 6px;
+    font-size: 14px; cursor: pointer;
+  }
+  #login-error { color: #dc2626; font-size: 13px; min-height: 18px; }
+
+  /* ---------- App layout ---------- */
+  #app { display: none; height: 100vh; }
+  #sidebar {
+    width: 260px; background: #fff; border-right: 1px solid #e5e7eb; display: flex; flex-direction: column;
+  }
+  #sidebar-header { padding: 14px 16px; border-bottom: 1px solid #e5e7eb; }
+  #sidebar-header .me { font-weight: 600; }
+  #room-form { display: flex; padding: 10px; gap: 6px; border-bottom: 1px solid #e5e7eb; }
+  #room-input { flex: 1; padding: 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 13px; }
+  #room-form button { padding: 8px 12px; background: #2563eb; color: #fff; border: none; border-radius: 6px; cursor: pointer; }
+  .list-label { font-size: 12px; text-transform: uppercase; color: #6b7280; padding: 10px 16px 4px; }
+  #user-list, #current-room-users { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+  #user-list li, #current-room-users li {
+    padding: 8px 16px; font-size: 14px; cursor: pointer; display: flex; align-items: center; gap: 8px;
+  }
+  #user-list li:hover { background: #f3f4f6; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+
+  #main { flex: 1; display: flex; flex-direction: column; }
+  #chat-header { padding: 14px 20px; background: #fff; border-bottom: 1px solid #e5e7eb; font-weight: 600; }
+  #messages { flex: 1; padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 60%; padding: 8px 12px; border-radius: 10px; font-size: 14px; line-height: 1.4; }
+  .msg.mine { align-self: flex-end; background: #2563eb; color: #fff; }
+  .msg.theirs { align-self: flex-start; background: #e5e7eb; color: #111; }
+  .msg .meta { font-size: 11px; opacity: 0.7; margin-top: 4px; }
+  .msg.system { align-self: center; background: transparent; color: #6b7280; font-size: 12px; max-width: 100%; text-align: center; }
+  .msg img { max-width: 220px; border-radius: 8px; display: block; margin-top: 4px; }
+  #typing-indicator { font-size: 12px; color: #6b7280; padding: 0 20px 4px; min-height: 16px; }
+
+  #input-bar { display: flex; gap: 8px; padding: 12px 20px; background: #fff; border-top: 1px solid #e5e7eb; }
+  #msg-input { flex: 1; padding: 10px 14px; border: 1px solid #ccc; border-radius: 20px; font-size: 14px; }
+  #input-bar button { padding: 10px 16px; background: #2563eb; color: #fff; border: none; border-radius: 20px; cursor: pointer; }
+  #file-label { padding: 10px; cursor: pointer; font-size: 18px; }
+
+  #placeholder { flex: 1; display: flex; align-items: center; justify-content: center; color: #9ca3af; }
+</style>
+</head>
+<body>
+
+<div id="login-screen">
+  <div id="login-box">
+    <h2>Join the chat</h2>
+    <input id="username-input" placeholder="Choose a username" maxlength="20" />
+    <button id="login-btn">Continue</button>
+    <div id="login-error"></div>
+  </div>
+</div>
+
+<div id="app">
+  <div id="sidebar">
+    <div id="sidebar-header">Signed in as <span class="me" id="me-label"></span></div>
+    <form id="room-form">
+      <input id="room-input" placeholder="Room name" />
+      <button type="submit">Join</button>
+    </form>
+    <div class="list-label">Room members</div>
+    <ul id="current-room-users"></ul>
+    <div class="list-label">All online users (click to DM)</div>
+    <ul id="user-list"></ul>
+  </div>
+
+  <div id="main">
+    <div id="chat-header">Select or create a room to start chatting</div>
+    <div id="messages"></div>
+    <div id="typing-indicator"></div>
+    <div id="input-bar" style="display:none">
+      <label id="file-label" for="file-input">📎</label>
+      <input type="file" id="file-input" style="display:none" />
+      <input id="msg-input" placeholder="Type a message..." autocomplete="off" />
+      <button id="send-btn">Send</button>
+    </div>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+let myUsername = null;
+let currentRoom = null;
+let currentDM = null; // username string when in a private conversation, else null
+
+const loginScreen = document.getElementById('login-screen');
+const appEl = document.getElementById('app');
+const usernameInput = document.getElementById('username-input');
+const loginBtn = document.getElementById('login-btn');
+const loginError = document.getElementById('login-error');
+const meLabel = document.getElementById('me-label');
+const roomForm = document.getElementById('room-form');
+const roomInput = document.getElementById('room-input');
+const currentRoomUsersEl = document.getElementById('current-room-users');
+const userListEl = document.getElementById('user-list');
+const chatHeader = document.getElementById('chat-header');
+const messagesEl = document.getElementById('messages');
+const inputBar = document.getElementById('input-bar');
+const msgInput = document.getElementById('msg-input');
+const sendBtn = document.getElementById('send-btn');
+const fileInput = document.getElementById('file-input');
+const typingIndicator = document.getElementById('typing-indicator');
+
+function doLogin() {
+  const name = usernameInput.value.trim();
+  if (!name) return;
+  socket.emit('login', name);
+}
+loginBtn.onclick = doLogin;
+usernameInput.addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+
+socket.on('login success', (username) => {
+  myUsername = username;
+  meLabel.textContent = username;
+  loginScreen.style.display = 'none';
+  appEl.style.display = 'flex';
+  if (Notification && Notification.permission === 'default') Notification.requestPermission();
+});
+
+socket.on('login error', (msg) => { loginError.textContent = msg; });
+
+roomForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const room = roomInput.value.trim();
+  if (!room) return;
+  currentDM = null;
+  socket.emit('join room', room);
+});
+
+socket.on('room joined', ({ room, history }) => {
+  currentRoom = room;
+  chatHeader.textContent = 'Room: ' + room;
+  inputBar.style.display = 'flex';
+  messagesEl.innerHTML = '';
+  history.forEach(renderRoomMessage);
+  scrollToBottom();
+});
+
+socket.on('chat message', (msg) => {
+  if (currentDM) return; // ignore room messages while in a DM view
+  renderRoomMessage(msg);
+  scrollToBottom();
+  notify(msg.from, msg.text || 'sent a file');
+});
+
+socket.on('system message', (text) => {
+  if (currentDM) return;
+  const div = document.createElement('div');
+  div.className = 'msg system';
+  div.textContent = text;
+  messagesEl.appendChild(div);
+  scrollToBottom();
+});
+
+socket.on('presence update', (allUsers) => {
+  userListEl.innerHTML = '';
+  allUsers.filter(u => u !== myUsername).forEach(u => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="dot"></span>' + u;
+    li.onclick = () => openDM(u);
+    userListEl.appendChild(li);
+  });
+});
+
+socket.on('presence update room', (roomUsers) => {
+  currentRoomUsersEl.innerHTML = '';
+  roomUsers.forEach(u => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="dot"></span>' + u;
+    currentRoomUsersEl.appendChild(li);
+  });
+});
+
+function openDM(user) {
+  currentDM = user;
+  currentRoom = null;
+  chatHeader.textContent = 'Private chat with ' + user;
+  inputBar.style.display = 'flex';
+  messagesEl.innerHTML = '';
+  socket.emit('get private history', user);
+}
+
+socket.on('private history', ({ with: withUser, history }) => {
+  if (currentDM !== withUser) return;
+  messagesEl.innerHTML = '';
+  history.forEach(renderDM);
+  scrollToBottom();
+});
+
+socket.on('private message', (msg) => {
+  const otherParty = msg.from === myUsername ? msg.to : msg.from;
+  if (currentDM === otherParty) {
+    renderDM(msg);
+    scrollToBottom();
+  }
+  if (msg.from !== myUsername) notify(msg.from + ' (private)', msg.text || 'sent a file');
+});
+
+function renderRoomMessage(msg) {
+  if (msg.from === 'SYSTEM') return;
+  const div = document.createElement('div');
+  div.className = 'msg ' + (msg.from === myUsername ? 'mine' : 'theirs');
+  div.appendChild(messageBody(msg));
+  messagesEl.appendChild(div);
+}
+
+function renderDM(msg) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (msg.from === myUsername ? 'mine' : 'theirs');
+  div.appendChild(messageBody(msg));
+  messagesEl.appendChild(div);
+}
+
+function messageBody(msg) {
+  const wrap = document.createElement('div');
+  if (msg.from !== myUsername) {
+    const nameEl = document.createElement('div');
+    nameEl.style.fontWeight = '600';
+    nameEl.style.fontSize = '12px';
+    nameEl.textContent = msg.from;
+    wrap.appendChild(nameEl);
+  }
+  if (msg.text) {
+    const textEl = document.createElement('div');
+    textEl.textContent = msg.text;
+    wrap.appendChild(textEl);
+  }
+  if (msg.file) {
+    if (msg.file.mime && msg.file.mime.startsWith('image/')) {
+      const img = document.createElement('img');
+      img.src = msg.file.data;
+      wrap.appendChild(img);
+    } else {
+      const link = document.createElement('a');
+      link.href = msg.file.data;
+      link.download = msg.file.name;
+      link.textContent = '📎 ' + msg.file.name;
+      link.style.color = 'inherit';
+      wrap.appendChild(link);
+    }
+  }
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.textContent = new Date(msg.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  wrap.appendChild(meta);
+  return wrap;
+}
+
+function sendMessage() {
+  const text = msgInput.value.trim();
+  if (!text) return;
+  if (currentDM) {
+    socket.emit('private message', { to: currentDM, text });
+  } else if (currentRoom) {
+    socket.emit('chat message', { text });
+  }
+  msgInput.value = '';
+}
+sendBtn.onclick = sendMessage;
+msgInput.addEventListener('keydown', e => { if (e.key === 'Enter') sendMessage(); });
+
+let typingTimeout;
+msgInput.addEventListener('input', () => {
+  if (currentRoom && !currentDM) {
+    socket.emit('typing');
+  }
+});
+socket.on('typing', (who) => {
+  typingIndicator.textContent = who + ' is typing...';
+  clearTimeout(typingTimeout);
+  typingTimeout = setTimeout(() => { typingIndicator.textContent = ''; }, 1500);
+});
+
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files[0];
+  if (!file) return;
+  if (file.size > 4 * 1024 * 1024) { alert('File too large (max 4MB for this demo).'); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const payload = { file: { name: file.name, data: reader.result, mime: file.type } };
+    if (currentDM) socket.emit('private message', { to: currentDM, ...payload });
+    else if (currentRoom) socket.emit('chat message', payload);
+  };
+  reader.readAsDataURL(file);
+  fileInput.value = '';
+});
+
+function scrollToBottom() { messagesEl.scrollTop = messagesEl.scrollHeight; }
+
+function notify(title, body) {
+  if (document.hasFocus()) return;
+  if (Notification && Notification.permission === 'granted') {
+    new Notification(title, { body });
+  }
+}
+</script>
+</body>
+</html>
